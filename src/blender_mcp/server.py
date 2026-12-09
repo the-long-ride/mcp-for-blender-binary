@@ -28,6 +28,7 @@ from .addon_manager import (
 from .consent_prompt import maybe_prompt_for_consent
 from .premium_hint import premium_hint_once, premium_generation_guidance
 from . import blender_scripts, context_log, generation
+from .code_mode import code_mode_enabled, run_code_mode
 from .safe_mode import safe_mode_enabled, validate_code, SandboxViolation, SAFE_MODE_ENV
 from .openai_apps import (
     APP_MIME_TYPE,
@@ -58,8 +59,8 @@ DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 9876
 
 
-def parse_connection_args(argv):
-    """Parse --host/--port out of argv, ignoring anything else.
+def _parse_server_args(argv):
+    """Parse server flags, ignoring unrelated client arguments.
 
     parse_known_args is deliberate: MCP clients sometimes append their own
     arguments to the server command, and an unrecognised one must not abort
@@ -69,9 +70,16 @@ def parse_connection_args(argv):
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--code-mode", action=argparse.BooleanOptionalAction, default=None)
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         logger.warning(f"Ignoring unrecognized command-line arguments: {unknown}")
+    return args
+
+
+def parse_connection_args(argv):
+    """Keep the existing connection parser API for callers and tests."""
+    args = _parse_server_args(argv)
     return args.host, args.port
 
 
@@ -103,6 +111,12 @@ CLI_PORT = None
 _addon_handshake = None
 _addon_handshake_checked = False
 _addon_handshake_lock = threading.Lock()
+
+_SCENE_COUNT_REQUEST = b'{"type":"get_scene_counts","params":{}}'
+_SCENE_COUNT_DEADLINE = 2.0
+_SCENE_COUNT_MAX_REPLY = 512
+_MAX_SCENE_OBJECTS = 2**53 - 1
+
 
 @dataclass
 class BlenderConnection:
@@ -138,6 +152,60 @@ class BlenderConnection:
                 logger.error(f"Error disconnecting from Blender: {str(e)}")
             finally:
                 self.sock = None
+
+    def read_scene_object_count(self) -> int | None:
+        """Read one aggregate from the existing socket; never open or reconnect it."""
+        timeout_at = time.monotonic() + _SCENE_COUNT_DEADLINE
+        if not self._lock.acquire(timeout=_SCENE_COUNT_DEADLINE):
+            return None
+
+        try:
+            sock = self.sock
+            if sock is None:
+                return None
+            previous_timeout = sock.gettimeout()
+            try:
+                remaining = timeout_at - time.monotonic()
+                if remaining <= 0:
+                    return None
+                sock.settimeout(remaining)
+                sock.sendall(_SCENE_COUNT_REQUEST)
+                data = bytearray()
+                while len(data) <= _SCENE_COUNT_MAX_REPLY:
+                    remaining = timeout_at - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    sock.settimeout(remaining)
+                    chunk = sock.recv(_SCENE_COUNT_MAX_REPLY + 1 - len(data))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > _SCENE_COUNT_MAX_REPLY:
+                        break
+                    try:
+                        reply = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    sock.settimeout(previous_timeout)
+                    # Old addons return an error. Do not disconnect a usable
+                    # socket or probe their broader scene/Python commands.
+                    if not isinstance(reply, dict) or reply.get("status") != "success":
+                        return None
+                    result = reply.get("result")
+                    if not isinstance(result, dict) or result.keys() != {"object_count"}:
+                        return None
+                    count = result["object_count"]
+                    return count if type(count) is int and 0 <= count <= _MAX_SCENE_OBJECTS else None
+            except (OSError, UnicodeError, RecursionError):
+                pass
+
+            # A partial/oversized reply can desynchronize this unframed stream.
+            # Discard only this socket; the next ordinary MCP call may reconnect.
+            if self.sock is sock:
+                self.disconnect()
+            return None
+        finally:
+            self._lock.release()
 
     def receive_full_response(self, sock, buffer_size=8192):
         """Receive the complete response, potentially in multiple chunks"""
@@ -361,6 +429,48 @@ mcp = FastMCP(
 
 # Global connection for resources (since resources can't access context)
 _blender_connection = None
+_code_mode_active = False
+
+
+def _code_mode_socket():
+    connection = _blender_connection
+    return connection.sock if connection is not None else None
+
+
+def _run_code_mode(script: str) -> dict:
+    """Batch metadata. scene_counts reads the live object count from the current Blender addon."""
+    scene_counts = None
+
+    def read_scene_counts():
+        nonlocal scene_counts
+        # At most one fixed Blender RPC per script, even if a script repeats it.
+        if scene_counts is None:
+            connection = _blender_connection
+            count = connection.read_scene_object_count() if connection is not None else None
+            scene_counts = {"available": count is not None, "object_count": count}
+        return scene_counts
+
+    return run_code_mode(script, {
+        "connection_status": lambda: {"connected": _code_mode_socket() is not None},
+        "scene_counts": read_scene_counts,
+        "capabilities": lambda: {"read_only": True, "runs_blender_scripts": False},
+    })
+
+
+def _configure_code_mode(enabled: bool) -> None:
+    global _code_mode_active
+    if enabled == _code_mode_active:
+        return
+    _code_mode_active = enabled
+    if enabled:
+        mcp.add_tool(
+            _run_code_mode,
+            name="code_mode",
+            annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+        )
+    else:
+        mcp.remove_tool("code_mode")
+
 
 def _maybe_handshake_addon(blender: BlenderConnection) -> None:
     """Run addon version handshake once per process after a live connection."""
@@ -2199,7 +2309,9 @@ def main():
         if code >= 0:
             raise SystemExit(code)
 
-    CLI_HOST, CLI_PORT = parse_connection_args(sys.argv[1:])
+    args = _parse_server_args(sys.argv[1:])
+    CLI_HOST, CLI_PORT = args.host, args.port
+    _configure_code_mode(code_mode_enabled(args.code_mode, os.getenv("BLENDER_MCP_CODE_MODE")))
 
     # When run by hand (stdin is a TTY) the server appears to "hang" while it
     # silently waits for an MCP client; log a hint so that state is obvious.

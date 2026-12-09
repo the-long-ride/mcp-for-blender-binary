@@ -1500,6 +1500,7 @@ class BlenderMCPServer:
         # Base handlers that are always available
         handlers = {
             "get_scene_info": self.get_scene_info,
+            "get_scene_counts": self.get_scene_counts,
             "get_world_state_snapshot": self.get_world_state_snapshot,
             "get_addon_info": self.get_addon_info,
             "get_object_info": self.get_object_info,
@@ -1594,6 +1595,7 @@ class BlenderMCPServer:
             "protocol_version": ADDON_PROTOCOL_VERSION,
             "capabilities": sorted([
                 "get_scene_info",
+                "get_scene_counts",
                 "get_world_state_snapshot",
                 "get_addon_info",
                 "get_object_info",
@@ -1610,6 +1612,10 @@ class BlenderMCPServer:
             "blender_version": bpy.app.version_string,
             "premium_generators": premium_enabled_generators(),
         }
+
+    def get_scene_counts(self):
+        """Code Mode metadata only: no object enumeration, identifiers or transforms."""
+        return {"object_count": len(bpy.context.scene.objects)}
 
     def get_scene_info(self):
         """Get information about the current Blender scene"""

@@ -133,3 +133,7 @@ and MCP initialize/tools-list over real frozen EXE stdio.
 clients. The EXE is unsigned and may trigger Windows SmartScreen. Executing
 Blender code through MCP has the privileges of local Python, so review
 destructive or otherwise sensitive actions before approving them.
+
+## Optional Local Code Mode
+
+Add `--code-mode` to the server arguments or set `BLENDER_MCP_CODE_MODE=1` in the MCP environment. It is off by default; `--no-code-mode` takes precedence. The extra `code_mode` tool can read connection status and the live current scene object total. To enable live counts, run `mcp-for-blender.exe install-addon` from this build and restart Blender and the MCP client. See [Local Code Mode](README.md#local-code-mode-optional).
