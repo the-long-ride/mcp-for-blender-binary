@@ -9,6 +9,7 @@ on:
       - "src/**"
       - "scripts/**"
       - "tests/test_binary_installer.py"
+      - "tests/test_code_mode.py"
       - "WINDOWS_BINARY.md"
   push:
     tags: ["v*"]
@@ -42,6 +43,11 @@ jobs:
         shell: pwsh
         run: |
           python -m unittest discover -s tests -p test_binary_installer.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test read-only Code Mode
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p test_code_mode.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package stdio console executable
         shell: pwsh

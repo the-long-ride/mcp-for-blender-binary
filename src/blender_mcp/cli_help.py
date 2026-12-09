@@ -68,6 +68,12 @@ Examples:
     )
     parser.add_argument("--host", help="Blender socket host when running MCP (default: BLENDER_HOST or localhost)")
     parser.add_argument("--port", type=int, help="Blender socket port when running MCP (default: BLENDER_PORT)")
+    parser.add_argument(
+        "--code-mode",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable optional read-only Code Mode (default: off; BLENDER_MCP_CODE_MODE)",
+    )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     installer = commands.add_parser(
         "install", help="Register MCP + skills + instructions for one agent or all agents",

@@ -743,6 +743,24 @@ Here are some examples of what you can ask Claude to do:
 
 ---
 
+## Local Code Mode (optional)
+
+Regular MCP tools are unchanged. Append `--code-mode` to your MCP command (for example, `uvx mcp-for-blender --code-mode` or `mcp-for-blender.exe --code-mode`), or set `BLENDER_MCP_CODE_MODE=1` in your client's server environment. It is off by default; `--no-code-mode` overrides the environment. Restart the MCP server after changing the setting.
+
+The opt-in adds a single `code_mode` tool for batching read-only metadata. No Cloudflare service or credentials are needed. Call it with a `script` string:
+
+```js
+const connection = await tools.connection_status({});
+const scene = await tools.scene_counts({});
+return [connection.connected, scene];
+```
+
+`connection_status` reports whether the server holds a socket, not a Blender health probe. `scene_counts` reads just the current scene's total object count from the Blender addon already connected to this server. It queries Blender once per script: no warm-up call, cached count, object traversal, names, or locations. `capabilities` reports Code Mode's read-only limits.
+
+Use the bundled Blender addon from this build for live counts. Run `mcp-for-blender.exe install-addon` (standalone Windows) or `uv run mcp-for-blender install-addon` from this checkout, then restart Blender, start its MCP addon, and restart your MCP client. If the addon is older, Blender is disconnected, or it can't reply in time, `scene_counts` returns `{"available": false, "object_count": null}` without opening a connection or falling back to broader scene access.
+
+The interpreter accepts at most eight allowlisted calls with empty arguments and a final return (one alias, field, or array of either). It does not run JavaScript or Blender Python, open sockets, download assets, or change a scene.
+
 ## Persistent API Credentials
 
 MCP for Blender supports persistent credentials via Blender Add-on Preferences:
